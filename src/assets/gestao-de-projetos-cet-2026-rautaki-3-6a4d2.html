@@ -4595,7 +4595,7 @@
 
         <div class="footer-line">
           Gestão de Projetos CET 2026 · Rautaki Tecnologia · Dados de faturamento abr–out/2026 ·
-          v0.0.37
+          v0.0.39
         </div>
       </div>
     </div>
@@ -12154,13 +12154,26 @@
           : parseFloat(s)
         return isNaN(n) ? 0 : n
       }
-      function colunaPorNome(cols, alvos) {
-        for (let i = 0; i < cols.length; i++) {
-          const norm = String(cols[i] || '')
+      /* v0.0.39: aceita igualdade OU contenção (contem=true) — os
+      cabeçalhos reais da planilha são longos ("Nº OS - Aba Dados OS
+      Fabrica", "Descrição - História Usuário/Atividades") e a
+      igualdade exata os rejeitava, descartando as ~1215 linhas. */
+      function colunaPorNome(cols, alvos, contem) {
+        const norm = (s) =>
+          String(s == null ? '' : s)
             .toLowerCase()
             .replace(/[^a-z0-9]/g, '')
-          for (let j = 0; j < alvos.length; j++) {
-            if (norm === alvos[j]) return i
+        for (let j = 0; j < alvos.length; j++) {
+          const alvo = norm(alvos[j])
+          for (let i = 0; i < cols.length; i++) {
+            if (norm(cols[i]) === alvo) return i
+          }
+        }
+        if (!contem) return -1
+        for (let j = 0; j < alvos.length; j++) {
+          const alvo = norm(alvos[j])
+          for (let i = 0; i < cols.length; i++) {
+            if (alvo && norm(cols[i]).indexOf(alvo) >= 0) return i
           }
         }
         return -1
@@ -12173,30 +12186,41 @@
       function converterAbaDetalheOS(sheet) {
         if (!sheet || !sheet.rows || !sheet.rows.length) return null
         const H = sheet.headers || []
-        const ixOS = colunaPorNome(H, ['numeroos', 'os', 'nros'])
-        const ixItem = colunaPorNome(H, [
-          'item',
-          'entregavel',
-          'descricao',
-          'descricaoitem',
-          'historia',
-          'descricaohistoria',
-        ])
-        const ixCod = colunaPorNome(H, ['codigo', 'atividade', 'codigoatividade'])
-        const ixCx = colunaPorNome(H, ['nivelcomplexidade1', 'nivelcomplexidade', 'complexidade'])
-        const ixEst = colunaPorNome(H, ['estimativaemust', 'ustestimada'])
-        const ixFat = colunaPorNome(H, ['multiplicarcomplexidade', 'fator', 'fatorcomplexidade'])
-        const ixTot = colunaPorNome(H, ['totalemust', 'ustcalculada', 'usttotal'])
-        const ixRs = colunaPorNome(H, ['totalemer', 'totalemr', 'valor', 'valorr', 'totalemr_'])
+        /* v0.0.39: casamento por contenção — os cabeçalhos reais são
+        "Nº OS - Aba Dados OS Fabrica", "Atividade Termo Referencia",
+        "Descrição - História Usuário/Atividades", "Nivel Complexidade"
+        (2 colunas com o mesmo rótulo), "Estimativa em UST",
+        "Multiplicar Complexidade", "Total em UST". O alvo genérico
+        "total" nunca casa com "Total em UST". */
+        const ixOS = colunaPorNome(H, ['numeroosabadadososfabrica'], true)
+        const ixOS2 = ixOS < 0 ? colunaPorNome(H, ['nosabreviadoabaresumoosts'], true) : -1
+        /* v0.0.39: "Descrição - História Usuário/Atividades" normaliza
+        para "descricaohistoriausuarioatividades" — a contenção de
+        "descricao" casa nela e em "descricaoitem"/"historia". */
+        const ixItem = colunaPorNome(
+          H,
+          ['descricao', 'descricaoitem', 'historia', 'item', 'entregavel'],
+          true,
+        )
+        const ixCod = colunaPorNome(H, ['codigo'], true)
+        const ixCx = colunaPorNome(H, ['nivelcomplexidade'], true)
+        const ixEst = colunaPorNome(H, ['estimativaemust'], true)
+        const ixFat = colunaPorNome(H, ['multiplicarcomplexidade'], true)
+        const ixTot = colunaPorNome(H, ['totalemust'], true)
+        const ixRs = colunaPorNome(H, ['totalemer'], true)
         const comCabecalho = ixOS >= 0 && (ixTot >= 0 || ixRs >= 0)
         const out = {}
         let nLinhas = 0
-        const linhas = comCabecalho ? sheet.rows : sheet.rows
+        const linhas = sheet.rows
         for (let i = 0; i < linhas.length; i++) {
           const r = linhas[i]
           const get = (ix) => (ix >= 0 ? r[ix] : '')
           // posição fallback quando a planilha não tem cabeçalho reconhecível
-          const cOS = comCabecalho ? get(ixOS) : r[0]
+          /* v0.0.39: a coluna da OS pode vir completa ("12.1 - Sistema
+         Orçamentário") ou abreviada ("12.1") — a chave guarda só o
+         número antes do primeiro "-" (mesma chave do restante do app). */
+          const cOS =
+            comCabecalho && get(ixOS) !== '' ? get(ixOS) : comCabecalho ? get(ixOS2) : r[0]
           const cItem = comCabecalho ? get(ixItem) : r[1]
           const cCod = comCabecalho ? get(ixCod) : r[2]
           const cCx = comCabecalho ? get(ixCx) : r[3]
@@ -12204,7 +12228,9 @@
           const cFat = comCabecalho ? get(ixFat) : r[5]
           const cTot = comCabecalho ? get(ixTot) : r[6]
           const cRs = comCabecalho ? get(ixRs) : r[7]
-          const osTxt = String(cOS == null ? '' : cOS).trim()
+          const osTxt = String(cOS == null ? '' : cOS)
+            .split('-')[0]
+            .trim()
           if (!osTxt) continue
           const codP = parseRotuloPlanilha(cCod)
           const cxP = parseRotuloPlanilha(cCx)
@@ -12219,7 +12245,10 @@
           })()
           const est = comCabecalho && cEst !== '' && cEst != null ? toNumBR(cEst) : null
           const tot = toNumBR(cTot)
-          const rs = toNumBR(cRs)
+          /* v0.0.39: a aba real não traz R$ por linha — o valor é derivado
+         da constante da própria base (UST_VALOR, R$ por UST), igual ao
+         que a tela já exibe; nada é inventado. */
+          const rs = ixRs >= 0 ? toNumBR(cRs) : tot * UST_VALOR
           const key = osTxt
           if (!out[key]) out[key] = []
           out[key].push([
@@ -13256,7 +13285,10 @@
             })
             h =
               '<h3 style="font-size:.95rem;margin:8px 0 4px;">Abas reconhecidas neste arquivo</h3><ul style="padding:0;margin:0;">' +
-              itensFlat.join('') +
+              /* v0.0.39: itens é um array de arrays (cada aba Status
+              datada vira uma linha extra) — o .flat() faltava aqui e
+              lançava ReferenceError, quebrando a lista inteira. */
+              itens.flat().join('') +
               '</ul>'
             list.insertAdjacentHTML('beforeend', h)
           }
