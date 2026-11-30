@@ -3406,6 +3406,7 @@
           <button class="nav-item" data-nav="atividades">Atividades</button>
           <button class="nav-item" data-nav="complexidade">Complexidade</button>
           <button class="nav-item" data-nav="evolucao">Evolução Mensal</button>
+          <button class="nav-item" data-nav="status-tempo">Status no Tempo</button>
           <button class="nav-item" data-nav="detalhe">Detalhamento por OS</button>
           <button class="nav-item" data-nav="usuarios" id="nav-users">Usuários</button>
           <button class="nav-item" data-nav="importar" id="nav-import">Importar Base</button>
@@ -3957,6 +3958,33 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- STATUS NO TEMPO (v0.0.38) -->
+        <section class="section" id="sec-status-tempo" data-title="Status no Tempo">
+          <div class="page-header">
+            <span class="eyebrow-pill">Evolução dos projetos</span>
+            <h1>Status no Tempo</h1>
+            <p>
+              Consulta dos Status dos Projetos no decorrer do tempo — escolha o mês/ano de um
+              snapshot importado (aba "Status Projetos (ddmmaaaa)").
+            </p>
+          </div>
+          <div class="card-box">
+            <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: flex-end">
+              <div class="field" style="max-width: 260px; margin: 0">
+                <label for="stt-mes">Mês/Ano do snapshot</label>
+                <select id="stt-mes" aria-label="Mês/Ano do snapshot">
+                  <option value="">Carregando…</option>
+                </select>
+                <div class="help" id="stt-help">
+                  Os meses aparecem após importar a planilha com abas "Status Projetos (ddmmaaaa)".
+                </div>
+              </div>
+              <span class="tag-line" id="stt-info"></span>
+            </div>
+          </div>
+          <div id="stt-conteudo"></div>
         </section>
 
         <!-- DETALHAMENTO POR OS -->
@@ -4567,7 +4595,7 @@
 
         <div class="footer-line">
           Gestão de Projetos CET 2026 · Rautaki Tecnologia · Dados de faturamento abr–out/2026 ·
-          v0.0.36
+          v0.0.37
         </div>
       </div>
     </div>
@@ -4841,11 +4869,22 @@
             rotulo: 'Níveis de Complexidade por tipo',
             rotuloNorm: normSolida('Níveis de Complexidade por tipo'),
           },
+          /* v0.0.38: aba "Produto-Projetos" — 12 colunas, coleção nova
+          produto_projetos (migração 0008) */
+          produtos: {
+            colecao: 'produto_projetos',
+            rotulo: 'Produto-Projetos',
+            rotuloNorm: normSolida('Produto-Projetos'),
+          },
         }
         /* v0.0.32: aceita SINGULAR ou PLURAL ("Status Projeto"/"Status
         Projetos"), com espaços extras e parênteses em qualquer variante —
         a planilha real usa "Status Projetos (06112026)" etc. */
         const RE_STATUS_SOLIDA = /^statusprojetos?(\d{2})(\d{2})(\d{4})$/
+        /* v0.0.38: "Produto-Projetos" tolerante a hífen(espaço)s, barra e
+        "Produto Projeto(s)" — não conflita com o regex de status, que
+        exige 8 dígitos ddmmaaaa no final */
+        const RE_PRODUTOS_SOLIDA = /^produto[- ]?projetos?$/
         function tipoDaAbaImp(nome) {
           const solida = normSolida(nome)
           const m = RE_STATUS_SOLIDA.exec(solida)
@@ -4860,8 +4899,11 @@
               tipo: 'status',
               dataKey: y * 10000 + mo * 100 + d,
               dataTexto: m[1] + '/' + m[2] + '/' + m[3],
+              dataISO: dataIsoImp(d + '/' + mo + '/' + y),
             }
           }
+          const mp = RE_PRODUTOS_SOLIDA.exec(solida)
+          if (mp) return { tipo: 'produtos' }
           for (const k of Object.keys(ABAS_IMP)) {
             if (solida === ABAS_IMP[k].rotuloNorm) return { tipo: k }
           }
@@ -5083,12 +5125,118 @@
           })
           return { registros: out, itens: itens }
         }
+        /* v0.0.38: aba "Produto-Projetos" → coleção produto_projetos
+        (12 colunas da planilha) */
+        function convProdutosImp(sheet) {
+          const H = sheet.headers || []
+          const ixNome = colIxImp(H, ['nomedoprodutoprojeto', 'nomedoproduto', 'produto', 'nome'])
+          const ixDesc = colIxImp(H, [
+            'descricaodoprodutoescopo',
+            'descricaodoproduto',
+            'descricaoprodutoescopo',
+            'escopo',
+            'descricao',
+          ])
+          const ixSt = colIxImp(H, ['status'])
+          const out = []
+          ;(sheet.rows || []).forEach((r) => {
+            const nome = txtImp(r, ixNome)
+            if (!nome) return
+            const reg = { nome_produto_projeto: nome }
+            if (ixDesc >= 0) reg.descricao_escopo = txtImp(r, ixDesc)
+            if (ixSt >= 0) reg.status = txtImp(r, ixSt)
+            const dts = [
+              ['data_demanda', ['datadedemanda', 'datademanda']],
+              ['data_inicio', ['datadeinicio', 'datainicio']],
+              ['data_desenvolvimento', ['datadedesenvolvimento', 'datadesenvolvimento']],
+              ['prazo_alvo', ['prazoalvo']],
+              ['data_finalizacao_real', ['datadefinalizacaoreal', 'datafinalizacaoreal']],
+            ]
+            dts.forEach(([campo, alvos]) => {
+              const ix = colIxImp(H, alvos)
+              const d = dataIsoImp(r[ix])
+              if (d) reg[campo] = d
+            })
+            const pausas = [
+              ['pausa', ['pausa']],
+              ['motivo_pausa', ['motivodapausa', 'motivopausa']],
+              ['classificacao', ['classificacao']],
+            ]
+            pausas.forEach(([campo, alvos]) => {
+              const ix = colIxImp(H, alvos)
+              const v = txtImp(r, ix)
+              if (v) reg[campo] = v
+            })
+            const ixProg = colIxImp(H, ['progresso'])
+            if (ixProg >= 0) {
+              const p = numImp(r[ixProg])
+              if (p)
+                reg.progresso_pct = p <= 1 ? Math.round(p * 10000) / 100 : Math.round(p * 100) / 100
+            }
+            out.push(reg)
+          })
+          return out
+        }
+        /* v0.0.38: mesmo conversor da aba de status, com data_status = data
+        do NOME da aba (cada aba datada vira um snapshot da coleção
+        status_projetos). Registros sem nenhum campo além do nome ficam
+        apenas na leitura p/ projetos; na gravação p/ status_projetos o
+        nome cru é mantido para o snapshot ficar completo. */
+        function convStatusDateImp(sheet) {
+          const H = sheet.headers || []
+          const ixNome = colIxImp(H, ['nomedoprojeto', 'nomeprojeto', 'projeto', 'nome'])
+          const out = []
+          ;(sheet.rows || []).forEach((r) => {
+            const nome = txtImp(r, ixNome)
+            if (!nome) return
+            const reg = { nome: nome }
+            const mapa = [
+              [
+                'descricao_produto_escopo',
+                ['descricaodoprodutoescopo', 'descricaoprodutoescopo', 'escopo'],
+              ],
+              ['status', ['status']],
+              ['andamento_atual', ['andamentoatual', 'andamento']],
+              ['proximos_passos', ['proximospassos']],
+              ['responsavel', ['responsavel']],
+              ['status_pausa', ['statusdepausa', 'statuspausa']],
+              ['motivo_pausa', ['motivodapausa', 'motivopausa']],
+              ['classificacao', ['classificacao']],
+            ]
+            mapa.forEach(([campo, alvos]) => {
+              const ix = colIxImp(H, alvos)
+              const v = txtImp(r, ix)
+              if (v) reg[campo] = v
+            })
+            const dts = [
+              ['data_demanda', ['datadedemanda', 'datademanda']],
+              ['data_inicio', ['datadeinicio', 'datainicio']],
+              ['data_desenvolvimento', ['datadedesenvolvimento', 'datadesenvolvimento']],
+              ['prazo_alvo', ['prazoalvo']],
+              ['data_finalizacao_real', ['datadefinalizacaoreal', 'datafinalizacaoreal']],
+            ]
+            dts.forEach(([campo, alvos]) => {
+              const ix = colIxImp(H, alvos)
+              const d = dataIsoImp(r[ix])
+              if (d) reg[campo] = d
+            })
+            const ixProg = colIxImp(H, ['progresso'])
+            if (ixProg >= 0) {
+              const p = numImp(r[ixProg])
+              if (p)
+                reg.progresso = p <= 1 ? Math.round(p * 10000) / 100 : Math.round(p * 100) / 100
+            }
+            out.push(reg)
+          })
+          return out
+        }
         const CONVERSORES_IMP = {
           dadosOS: convDadosOSImp,
           resumo: convResumoImp,
           detalhe: convDetalheImp,
           catalogo: convCatalogoImp,
           niveis: convNiveisImp,
+          produtos: convProdutosImp,
         }
         /* =========================================================
         LEITURA (v0.0.30) — sem gravar nada: lista as abas reconhecidas,
@@ -5211,6 +5359,36 @@
           const itensStatus = leitura.itensStatus
           const abaStatusNome = leitura.abaStatusNome
           const abaStatusData = leitura.abaStatusData
+          /* v0.0.38: TODAS as abas "Status Projetos (ddmmaaaa)" viram um
+          snapshot na coleção status_projetos, com data_status = data do
+          NOME da aba — alimenta a consulta de status no tempo. */
+          const abasStatusSnapshots = []
+          ;(abasStatus || []).forEach((a) => {
+            let sheet = null
+            try {
+              sheet = readSheetRowsFromXlsx(buf, (nm) => nm === a.nome)
+            } catch (e) {
+              sheet = null
+            }
+            if (!sheet || !sheet.rows || !sheet.rows.length) return
+            try {
+              const regs = convStatusDateImp(sheet)
+              if (regs.length)
+                abasStatusSnapshots.push({
+                  aba: a.nome,
+                  dataISO: a.dataISO,
+                  regs: regs,
+                })
+            } catch (e) {}
+          })
+          /* v0.0.38: campo `produto` do resumo_os_usts — gravado quando a
+          planilha traz o valor; senão herda o nome do projeto (a visão
+          5.2 agrega por Produto a partir dele). */
+          ;(registros.resumo || []).forEach((r) => {
+            if (r.produto) return
+            const m = r.projeto ? casarNomeImp(r.projeto, nomesProjetos) : null
+            if (m) r.produto = m
+          })
           /* v0.0.32: projetos/produtos criados dinamicamente — todo produto
           presente nas abas de OS que não casar com nenhum projeto importado
           (casamento tolerante) vira um projeto novo em projetos_cet; e o
@@ -5245,6 +5423,8 @@
             await pbApagarColecao('resumo_os_usts', token)
             await pbApagarColecao('detalhes_os', token)
             await pbApagarColecao('projetos_cet', token)
+            await pbApagarColecao('status_projetos', token)
+            await pbApagarColecao('produto_projetos', token)
           } catch (e) {
             Object.keys(resumo).forEach((k) => {
               if (!resumo[k].erro) resumo[k].erro = 'não foi possível limpar a coleção anterior'
@@ -5262,6 +5442,8 @@
             resumo_os_usts: [],
             detalhes_os: [],
             projetos_cet: [],
+            status_projetos: [],
+            produto_projetos: [],
           }
           Object.keys(registros).forEach((k) => {
             const alvo = k === 'status' ? 'projetos_cet' : ABAS_IMP[k].colecao
@@ -5271,6 +5453,17 @@
                   method: 'POST',
                   url: '/api/collections/' + alvo + '/records',
                   body: reg,
+                })
+            })
+          })
+          /* v0.0.38: snapshots datados de todas as abas de status */
+          abasStatusSnapshots.forEach((s) => {
+            s.regs.forEach((reg) => {
+              if (reqs.status_projetos)
+                reqs.status_projetos.push({
+                  method: 'POST',
+                  url: '/api/collections/status_projetos/records',
+                  body: Object.assign({ data_status: s.dataISO }, reg),
                 })
             })
           })
@@ -5309,10 +5502,18 @@
             const rotulo =
               k === 'status'
                 ? 'Status Projetos (mais recente: ' + encontradas.status.nome + ')'
-                : ABAS_IMP[k].rotulo
+                : k === 'produtos'
+                  ? ABAS_IMP.produtos.rotulo
+                  : ABAS_IMP[k].rotulo
+            /* v0.0.38: a aba de status também grava snapshots datados na
+            coleção status_projetos — contagem mostrada junto */
+            const extra =
+              k === 'status' && reqs.status_projetos && reqs.status_projetos.length
+                ? ' · status_projetos: ' + reqs.status_projetos.length + ' registros'
+                : ''
             return r.erro
               ? rotulo + ' → ' + r.colecao + ': FALHOU (' + r.erro + ')'
-              : rotulo + ' → ' + r.colecao + ': ' + r.gravados + ' registros gravados'
+              : rotulo + ' → ' + r.colecao + ': ' + r.gravados + ' registros gravados' + extra
           })
           /* v0.0.32: a mensagem lista TODAS as abas de status datadas com a
           data de cada uma (ex.: "Status Projetos (06112026)") */
@@ -6880,6 +7081,7 @@
         'atividades',
         'complexidade',
         'evolucao',
+        'status-tempo',
         'detalhe',
         'usuarios',
         'importar',
@@ -7791,6 +7993,7 @@
           atividades: renderAtividades,
           complexidade: renderComplex,
           evolucao: renderEvolucao,
+          'status-tempo': renderStatusTempo,
           detalhe: renderDetalhe,
           usuarios: renderUsuarios,
           importar: renderImportar,
@@ -13026,17 +13229,34 @@
                     ')'
                   : rotuloAbaImport(k)
               const alvo = k === 'status' ? 'projetos_cet' : r.colecao
-              return r.erro
-                ? row('!', 'st-warn', rot + ' → ' + alvo + ': ' + r.erro)
-                : row(
-                    'OK',
-                    'st-ok',
-                    rot + ' → ' + alvo + ': ' + fmtNum(r.lidos || 0) + ' registros a gravar',
+              const linha = r.erro
+                ? rot + ' → ' + alvo + ': ' + r.erro
+                : rot + ' → ' + alvo + ': ' + fmtNum(r.lidos || 0) + ' registros a gravar'
+              const rows = [row(r.erro ? '!' : 'OK', r.erro ? 'st-warn' : 'st-ok', linha)]
+              /* v0.0.38: cada aba Status Projetos (ddmmaaaa) listada com a
+              sua data e a coleção status_projetos (consulta no tempo) */
+              if (k === 'status' && leitura.abasStatus && leitura.abasStatus.length) {
+                leitura.abasStatus.forEach((a) => {
+                  const dt =
+                    a.dataTexto ||
+                    (() => {
+                      const m = /(\d{2})(\d{2})(\d{4})/.exec(a.nome || '')
+                      return m ? m[1] + '/' + m[2] + '/' + m[3] : a.nome
+                    })()
+                  rows.push(
+                    row(
+                      'OK',
+                      'st-ok',
+                      'Status Projetos (' + dt + ') → status_projetos: snapshot datado ' + dt,
+                    ),
                   )
+                })
+              }
+              return rows
             })
             h =
               '<h3 style="font-size:.95rem;margin:8px 0 4px;">Abas reconhecidas neste arquivo</h3><ul style="padding:0;margin:0;">' +
-              itens.join('') +
+              itensFlat.join('') +
               '</ul>'
             list.insertAdjacentHTML('beforeend', h)
           }
@@ -13596,6 +13816,239 @@
         downloadCSV(csv, `importacao_${slug}.csv`)
         toast('Importação exportada com sucesso — 1 registro.')
       }
+      /* =========================================================
+      v0.0.38 — STATUS NO TEMPO (consulta dos snapshots datados)
+      Lê a coleção status_projetos (paginado, pbBase/pbAuth); o filtro
+      Mês/Ano deriva das data_status distintas gravadas; escolhido o
+      mês, mostra o snapshot MAIS RECENTE daquele mês. Sem fallback
+      embutido com dados do usuário.
+      ========================================================= */
+      let sttCache = { ts: 0, dias: [] }
+      function statusTempoBadge(st) {
+        const s = String(st || '—')
+        const n = normSolidaLocal(s)
+        let cls = 'st-dev'
+        if (n.indexOf('conclu') === 0 || n.indexOf('finaliz') === 0) cls = 'st-ok'
+        else if (n.indexOf('paus') === 0 || n.indexOf('cancel') === 0) cls = 'st-warn'
+        else if (n.indexOf('desenv') === 0 || n.indexOf('execu') === 0) cls = 'st-dev'
+        return '<span class="status-badge ' + cls + '">' + escapeHTML(s) + '</span>'
+      }
+      function statusTempoPuxarTudo() {
+        const base = pbBase()
+        if (!base) return Promise.resolve([])
+        return pbAuth().then((token) => {
+          if (!token) return []
+          const out = []
+          const puxa = (pg) =>
+            fetch(base + '/api/collections/status_projetos/records?perPage=500&page=' + pg, {
+              headers: { Authorization: token },
+            }).then((r) =>
+              r.ok ? r.json() : Promise.reject(new Error('status_projetos (' + r.status + ')')),
+            )
+          const puxarTudo = (pg) =>
+            puxa(pg).then(function mais(j) {
+              ;(j.items || []).forEach((it) => out.push(it))
+              return pg < (j.totalPages || 1) ? puxarTudo(pg + 1) : null
+            })
+          return puxarTudo(1)
+            .then(() => out)
+            .catch(() => [])
+        })
+      }
+      function statusTempoCarregar(force) {
+        const agora = Date.now()
+        if (!force && sttCache.dias.length && agora - sttCache.ts < 60000) {
+          return Promise.resolve(sttCache.dias)
+        }
+        return statusTempoPuxarTudo().then((itens) => {
+          /* agrupa por data_status (AAAAMMDD): cada dia é um snapshot;
+          dentro do dia vale a leitura mais recente do banco */
+          const porDia = {}
+          ;(itens || []).forEach((it) => {
+            const dia = String(it.data_status || '').slice(0, 10)
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return
+            if (!porDia[dia]) porDia[dia] = { dia: dia, itens: [] }
+            porDia[dia].itens.push(it)
+          })
+          const dias = Object.values(porDia).sort((a, b) => (a.dia < b.dia ? -1 : 1))
+          sttCache = { ts: agora, dias: dias }
+          return dias
+        })
+      }
+      function statusTempoRotuloDia(dia) {
+        /* 2026-06-11 → 11/06/2026 (rótulo igual ao da aba ddmmaaaa) */
+        const p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dia)
+        return p ? p[3] + '/' + p[2] + '/' + p[1] : dia
+      }
+      function statusTempoMesDeDia(dia) {
+        return String(dia || '').slice(0, 7)
+      }
+      function statusTempoRotuloMes(mes) {
+        /* 2026-11 → nov/2026 */
+        const nomes = [
+          'jan',
+          'fev',
+          'mar',
+          'abr',
+          'mai',
+          'jun',
+          'jul',
+          'ago',
+          'set',
+          'out',
+          'nov',
+          'dez',
+        ]
+        const p = /^(\d{4})-(\d{2})$/.exec(mes)
+        if (!p) return mes
+        const mi = Number(p[2]) - 1
+        return (nomes[mi] || p[2]) + '/' + p[1]
+      }
+      function renderStatusTempo() {
+        const sel = document.getElementById('stt-mes')
+        const info = document.getElementById('stt-info')
+        const conteudo = document.getElementById('stt-conteudo')
+        if (!sel || !conteudo) return
+        statusTempoCarregar(true)
+          .then((dias) => {
+            if (!dias.length) {
+              sel.innerHTML = '<option value="">—</option>'
+              sel.disabled = true
+              info.textContent = ''
+              conteudo.innerHTML =
+                '<div class="card-box"><p class="sub" style="margin:0;">Nenhum snapshot de status encontrado no banco de dados. Importe uma planilha com abas "Status Projetos (ddmmaaaa)" para ver a evolução.</p></div>'
+              return
+            }
+            sel.disabled = false
+            /* meses distintos, ordenados; guarda o dia mais recente de cada mês */
+            const porMes = {}
+            dias.forEach((d) => {
+              const m = statusTempoMesDeDia(d.dia)
+              if (!porMes[m] || d.dia > porMes[m]) porMes[m] = d.dia
+            })
+            const meses = Object.keys(porMes).sort()
+            const anterior = sel.value
+            sel.innerHTML =
+              '<option value="">Selecione o mês/ano…</option>' +
+              meses
+                .map((m) => {
+                  const rot = statusTempoRotuloMes(m)
+                  return (
+                    '<option value="' +
+                    m +
+                    '"' +
+                    (m === anterior ? ' selected' : '') +
+                    '>' +
+                    escapeHTML(rot) +
+                    '</option>'
+                  )
+                })
+                .join('')
+            if (!meses.some((m) => m === anterior)) sel.value = meses[meses.length - 1]
+            const infoTxt =
+              dias.length +
+              (dias.length === 1 ? ' snapshot importado' : ' snapshots importados') +
+              ' · ' +
+              dias.map((d) => statusTempoRotuloDia(d.dia)).join(', ')
+            info.textContent = infoTxt
+            statusTempoDesenhar()
+          })
+          .catch(() => {
+            conteudo.innerHTML =
+              '<div class="card-box"><p class="sub" style="margin:0;">Não foi possível ler a coleção status_projetos do banco de dados.</p></div>'
+          })
+      }
+      function statusTempoDesenhar() {
+        const sel = document.getElementById('stt-mes')
+        const info = document.getElementById('stt-info')
+        const conteudo = document.getElementById('stt-conteudo')
+        if (!sel || !conteudo) return
+        const mes = sel.value
+        if (!mes) {
+          conteudo.innerHTML = ''
+          return
+        }
+        statusTempoCarregar(false).then((dias) => {
+          if (!dias.length) return
+          /* snapshot MAIS RECENTE do mês escolhido (maior ddmmaaaa) */
+          let escolhido = null
+          dias.forEach((d) => {
+            if (statusTempoMesDeDia(d.dia) === mes && (!escolhido || d.dia > escolhido.dia))
+              escolhido = d
+          })
+          if (!escolhido) {
+            conteudo.innerHTML = ''
+            return
+          }
+          /* último registro de cada projeto dentro do dia escolhido */
+          const porProj = {}
+          ;(escolhido.itens || []).forEach((it) => {
+            const nome = String(it.nome_projeto || '').trim()
+            if (!nome) return
+            porProj[nome] = it
+          })
+          const linhas = Object.keys(porProj)
+            .map((n) => porProj[n])
+            .sort((a, b) => a.nome_projeto.localeCompare(b.nome_projeto, 'pt-BR'))
+          const rotDia = statusTempoRotuloDia(escolhido.dia)
+          if (info)
+            info.textContent =
+              'Snapshot de ' + rotDia + ' · ' + linhas.length + ' projetos listados'
+          if (!linhas.length) {
+            conteudo.innerHTML =
+              '<div class="card-box"><p class="sub" style="margin:0;">O snapshot de ' +
+              escapeHTML(rotDia) +
+              ' não traz projetos preenchidos.</p></div>'
+            return
+          }
+          const cards = linhas
+            .map((it) => {
+              const nome = String(it.nome_projeto || '')
+              const and = String(it.andamento_atual || '').trim()
+              const prox = String(it.proximos_passos || '').trim()
+              return (
+                '<div class="card-box" style="margin:0 0 12px;">' +
+                '<div class="row between items-center" style="gap:10px;flex-wrap:wrap;">' +
+                '<h2 style="margin:0;">' +
+                escapeHTML(nome) +
+                '</h2>' +
+                statusTempoBadge(it.status) +
+                '</div>' +
+                '<div class="grid-2" style="margin-top:10px;align-items:start;">' +
+                '<div><div class="lbl" style="font-weight:600;">Andamento Atual</div>' +
+                '<p class="sub" style="margin:4px 0 0;">' +
+                (and ? escapeHTML(and) : '—') +
+                '</p></div>' +
+                '<div><div class="lbl" style="font-weight:600;">Próximos Passos</div>' +
+                '<p class="sub" style="margin:4px 0 0;">' +
+                (prox ? escapeHTML(prox) : '—') +
+                '</p></div>' +
+                '</div>' +
+                '</div>'
+              )
+            })
+            .join('')
+          conteudo.innerHTML =
+            '<div class="card-box" style="margin-bottom:14px;">' +
+            '<h2 style="margin:0;">Snapshot de ' +
+            escapeHTML(rotDia) +
+            '</h2>' +
+            '<p class="sub" style="margin:4px 0 0;">Status mais recente do mês ' +
+            escapeHTML(statusTempoRotuloMes(mes)) +
+            ' gravado no banco (coleção status_projetos).</p>' +
+            '</div>' +
+            cards
+        })
+      }
+      function renderStatusTempoSeAtiva() {
+        const s = document.getElementById('sec-status-tempo')
+        if (s && s.classList.contains('active')) renderStatusTempo()
+      }
+      /* listener do filtro (delegação no select da seção) */
+      document.addEventListener('change', (ev) => {
+        if (ev.target && ev.target.id === 'stt-mes') statusTempoDesenhar()
+      })
+
       function rotuloAbaImport(k) {
         /* v0.0.32: a aba de status aparece com a data de cada arquivo
         lido (ex. "Status Projetos (06112026)"), não só a mais recente */
@@ -13621,6 +14074,7 @@
           detalhe: 'Detalhe das OSs',
           catalogo: 'Catálogo de Serviços',
           niveis: 'Níveis de Complexidade por tipo',
+          produtos: 'Produto-Projetos',
         }
         return map[k] || k
       }
@@ -13792,6 +14246,9 @@
           )
             renderProdutos()
           pbCarregarDetalhesDoBanco()
+          /* v0.0.38: a consulta de Status no tempo lê a coleção
+          status_projetos — re-renderiza quando estiver ativa */
+          renderStatusTempoSeAtiva()
         })
       }
       /* v0.0.34: lê detalhes_os do PocketBase para o quadro de complexidade
@@ -13870,6 +14327,9 @@
           const spr = document.getElementById('sec-produtos')
           if (spr && spr.classList.contains('active')) renderProdutos()
           pbCarregarDetalhesDoBanco()
+          /* v0.0.38: a consulta de Status no tempo lê a coleção
+          status_projetos — re-renderiza quando estiver ativa */
+          renderStatusTempoSeAtiva()
         })
       }
       /* normalização local (fora do módulo RAUTAKI_IMPORTAR, que não a exporta) */
