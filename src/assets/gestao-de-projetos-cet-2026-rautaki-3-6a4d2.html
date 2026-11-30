@@ -4595,7 +4595,7 @@
 
         <div class="footer-line">
           Gestão de Projetos CET 2026 · Rautaki Tecnologia · Dados de faturamento abr–out/2026 ·
-          v0.0.39
+          v0.0.41
         </div>
       </div>
     </div>
@@ -5377,10 +5377,30 @@
                 abasStatusSnapshots.push({
                   aba: a.nome,
                   dataISO: a.dataISO,
-                  regs: regs,
+                  /* v0.0.41: a coleção status_projetos só tem 5 campos
+                  (nome_projeto, status, andamento_atual, proximos_passos,
+                  data_status) — o corpo do snapshot é reduzido a eles; os
+                  demais campos da aba são ignorados pelo PocketBase */
+                  regs: regs.map((r) => ({
+                    nome_projeto: r.nome || '',
+                    status: r.status || '',
+                    andamento_atual: r.andamento_atual || '',
+                    proximos_passos: r.proximos_passos || '',
+                  })),
                 })
             } catch (e) {}
           })
+          /* v0.0.32/38: nomes dos projetos importados — v0.0.41: declarado
+          ANTES do forEach que o consome. Antes era `const` DEPOIS do loop
+          do resumo, que chamava casarNomeImp(..., nomesProjetos): cada
+          importação lançava ReferenceError (TDZ) e abortava ANTES de
+          gravar qualquer coleção — sintoma: ordens_servico gravada numa
+          importação antiga, status_projetos e produto_projetos vazios.
+          Projetos/produtos criados dinamicamente: todo produto presente
+          nas abas de OS que não casar com nenhum projeto importado
+          (casamento tolerante) vira um projeto novo em projetos_cet; e o
+          vínculo OS ↔ projeto usa a mesma cascata exato → contenção. */
+          const nomesProjetos = (registros.status || []).map((p) => p.nome).filter(Boolean)
           /* v0.0.38: campo `produto` do resumo_os_usts — gravado quando a
           planilha traz o valor; senão herda o nome do projeto (a visão
           5.2 agrega por Produto a partir dele). */
@@ -5389,11 +5409,6 @@
             const m = r.projeto ? casarNomeImp(r.projeto, nomesProjetos) : null
             if (m) r.produto = m
           })
-          /* v0.0.32: projetos/produtos criados dinamicamente — todo produto
-          presente nas abas de OS que não casar com nenhum projeto importado
-          (casamento tolerante) vira um projeto novo em projetos_cet; e o
-          vínculo OS ↔ projeto usa a mesma cascata exato → contenção */
-          const nomesProjetos = (registros.status || []).map((p) => p.nome).filter(Boolean)
           const produtosVistos = {}
           ;(registros.dadosOS || []).forEach((r) => {
             if (r.produto) produtosVistos[normSolida(r.produto)] = r.produto
@@ -5491,10 +5506,20 @@
               }
               if (falhou) break
             }
-            const k = Object.keys(resumo).find((kk) => resumo[kk].colecao === alvo)
+            const k =
+              alvo === 'status_projetos'
+                ? 'status'
+                : Object.keys(resumo).find((kk) => resumo[kk].colecao === alvo)
             if (k) {
-              resumo[k].gravados = falhou ? resumo[k].gravados : lista.length
-              if (falhou) resumo[k].erro = String(falhou.message || falhou)
+              if (alvo === 'status_projetos') {
+                /* v0.0.41: falha nos snapshots de status aparece no resumo
+                (nada silencioso); a contagem de projetos_cet (mesma aba)
+                não é sobrescrita por ela */
+                if (falhou) resumo[k].erroSp = String(falhou.message || falhou)
+              } else {
+                resumo[k].gravados = falhou ? resumo[k].gravados : lista.length
+                if (falhou) resumo[k].erro = String(falhou.message || falhou)
+              }
             }
           }
           const partes = Object.keys(resumo).map((k) => {
@@ -5506,11 +5531,17 @@
                   ? ABAS_IMP.produtos.rotulo
                   : ABAS_IMP[k].rotulo
             /* v0.0.38: a aba de status também grava snapshots datados na
-            coleção status_projetos — contagem mostrada junto */
-            const extra =
-              k === 'status' && reqs.status_projetos && reqs.status_projetos.length
-                ? ' · status_projetos: ' + reqs.status_projetos.length + ' registros'
-                : ''
+            coleção status_projetos — contagem mostrada junto. v0.0.41:
+            zero snapshots das abas datadas NÃO fica silencioso. */
+            let extra = ''
+            if (k === 'status') {
+              if (r.erroSp) extra = ' · status_projetos: FALHOU (' + r.erroSp + ')'
+              else if (reqs.status_projetos && reqs.status_projetos.length)
+                extra = ' · status_projetos: ' + reqs.status_projetos.length + ' registros'
+              else if (abasStatus && abasStatus.length)
+                extra =
+                  ' · status_projetos: 0 registros (nenhuma linha utilizável nas abas datadas)'
+            }
             return r.erro
               ? rotulo + ' → ' + r.colecao + ': FALHOU (' + r.erro + ')'
               : rotulo + ' → ' + r.colecao + ': ' + r.gravados + ' registros gravados' + extra
@@ -5521,7 +5552,7 @@
             .map((a) => 'Status Projetos (' + (a.dataTexto || a.nome) + ')')
             .join(', ')
           return {
-            ok: Object.keys(resumo).every((k) => !resumo[k].erro),
+            ok: Object.keys(resumo).every((k) => !resumo[k].erro && !resumo[k].erroSp),
             msg:
               'Importação concluída. Abas lidas: ' +
               Object.keys(resumo)
@@ -14201,9 +14232,18 @@
         const partes = Object.keys(R).map((k) => {
           const r = R[k]
           const rot = rotuloAbaImport(k)
+          /* v0.0.41: falha nos snapshots de status_projetos também aparece
+          aqui — nada silencioso no resumo pós-importação */
+          const extraSp = r.erroSp ? ' · status_projetos: FALHOU (' + r.erroSp + ')' : ''
           return r.erro
-            ? rot + ' → ' + r.colecao + ': FALHOU (' + r.erro + ')'
-            : rot + ' → ' + r.colecao + ': ' + fmtNum(r.gravados || 0) + ' registros gravados'
+            ? rot + ' → ' + r.colecao + ': FALHOU (' + r.erro + ')' + extraSp
+            : rot +
+                ' → ' +
+                r.colecao +
+                ': ' +
+                fmtNum(r.gravados || 0) +
+                ' registros gravados' +
+                extraSp
         })
         const listaHTML =
           '<ul style="padding-left:18px;margin:8px 0 0;">' +
